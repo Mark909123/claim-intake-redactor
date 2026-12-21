@@ -36,11 +36,6 @@ def create_request (conn, record: IntakeRecord, actor: str = "system") -> Intake
 def complete_request(conn, request_id: str, redacted_text: str, category: str, confidence: float, actor: str = "worker") -> str:
     with conn.transaction():
             with conn.cursor() as cur:
-                # if confidence >= 0.85:
-                #     category = 'PROCESSED'
-                # else:
-                #     category = 'NEEDS_REVIEW'
-                    
                 status = 'PROCESSED' if confidence >= 0.85 else 'NEEDS_REVIEW'
                 
                 cur.execute(
@@ -73,6 +68,34 @@ def complete_request(conn, request_id: str, redacted_text: str, category: str, c
     
     return status
     
+def process_next_pending(conn, processor_fn, actor: str = "worker") -> str | None:
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT request_id, raw_text
+                FROM requests
+                WHERE status = 'PENDING'
+                ORDER BY created_at
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+                """
+            )
+            row = cur.fetchone()     # select
+            if row is None:
+                return None          # No PENDING claims left in the queue
+            request_id, raw_text = row
+            
+            redacted_text, category, confidence = processor_fn(raw_text)    # processes raw text
+            
+            complete_request(conn,
+                            request_id=request_id,
+                            redacted_text=redacted_text,
+                            category = category,
+                            confidence = confidence,
+                            actor = actor
+                            )
+    return request_id
 
 if __name__ == "__main__":
     with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
